@@ -47,6 +47,12 @@ SEASON_MAP = {
     "Spring": "Q2 Long Rains (Apr-Jun)",
     "Summer": "Q3 Mid-Year Dry (Jul-Sep)",
 }
+CALENDAR_QUARTERS = {
+    1: "Q1 Back-to-School (Jan-Mar)",
+    2: "Q2 Long Rains (Apr-Jun)",
+    3: "Q3 Mid-Year Dry (Jul-Sep)",
+    4: "Q4 Festive (Oct-Dec)",
+}
 
 
 def find_local_csv(candidate_names):
@@ -89,6 +95,8 @@ def load_data():
     store_df["ISO_Code"] = store_df["Region"].map(ISO_MAP)
     store_df["Date"] = pd.to_datetime(store_df["Date"])
     store_df["YearMonth"] = store_df["Date"].dt.to_period("M").astype(str)
+    store_df["Calendar_Quarter"] = store_df["Date"].dt.quarter
+    store_df["Calendar_Quarter_Label"] = store_df["Calendar_Quarter"].map(CALENDAR_QUARTERS)
     store_df["Net_Price"] = store_df["Price"] * (1.0 - store_df["Discount"] / 100.0)
     store_df["Net_Revenue"] = store_df["Units Sold"] * store_df["Net_Price"]
     store_df["Near_Stockout"] = (
@@ -124,8 +132,8 @@ store_df, orders_df = load_data()
 # Page Header
 st.title("East Africa Retail Supply Chain and Inventory Analytics")
 st.caption(
-    "Capstone Project | Zindua School Data Analytics | Student: Denis Urodho | "
-    "Operations Across Kenya, Uganda, Tanzania & Rwanda (Consolidated in USD)"
+    "Zindua School Data Analytics Capstone | Denis Urodho | Main audience: Regional Retail Operations Managers | "
+    "Kenya, Uganda, Tanzania and Rwanda are scenario labels mapped from public data. Dollar amounts use a project USD assumption."
 )
 
 # Sidebar Filters
@@ -140,8 +148,8 @@ selected_store_cat = st.sidebar.selectbox("Store Product Category", store_catego
 stores = ["All"] + sorted(store_df["Store ID"].unique().tolist())
 selected_store = st.sidebar.selectbox("Branch Store ID", stores)
 
-seasons = ["All"] + sorted(store_df["Seasonality"].unique().tolist())
-selected_season = st.sidebar.selectbox("Retail Quarter / Season", seasons)
+season_labels = [CALENDAR_QUARTERS[q] for q in [1, 2, 3, 4]]
+selected_season = st.sidebar.selectbox("Calendar Retail Quarter", ["All"] + season_labels)
 
 st.sidebar.divider()
 st.sidebar.subheader("Logistics Hub & Supplier Filters")
@@ -161,7 +169,7 @@ if selected_store_cat != "All":
 if selected_store != "All":
     f_store = f_store[f_store["Store ID"] == selected_store]
 if selected_season != "All":
-    f_store = f_store[f_store["Seasonality"] == selected_season]
+    f_store = f_store[f_store["Calendar_Quarter_Label"] == selected_season]
 
 # Apply filters to Orders dataframe
 f_orders = orders_df.copy()
@@ -185,18 +193,22 @@ risk_rate = f_store["Near_Stockout"].mean() * 100 if len(f_store) > 0 else 0
 avg_lead = f_orders["Lead Time (Days)"].mean() if len(f_orders) > 0 else 0
 backorder_rate = f_orders["Backorder"].mean() * 100 if len(f_orders) > 0 else 0
 wh_util = (
-    (f_orders["Inventory Level"].mean() / f_orders["Warehouse Capacity"].mean()) * 100
+    (f_orders["Average Inventory"].mean() / f_orders["Warehouse Capacity"].mean()) * 100
     if len(f_orders) > 0 and f_orders["Warehouse Capacity"].mean() > 0
     else 0
 )
 
 k1, k2, k3, k4, k5, k6 = st.columns(6)
 k1.metric("Net Retail Sales", f"${total_rev / 1e6:,.2f}M")
-k2.metric("Days of Supply", f"{avg_dos:.2f} days")
+k2.metric("Days of Supply", f"{avg_dos:.0f} days")
 k3.metric("Stock-Out Risk Rate", f"{risk_rate:.2f}%")
 k4.metric("Hub Capacity Used", f"{wh_util:.1f}%")
 k5.metric("Avg Corridor Lead Time", f"{avg_lead:.1f} days")
 k6.metric("Backorder Rate", f"{backorder_rate:.2f}%")
+st.caption(
+    "Days of Supply is displayed as a whole number; calculations for reorder flags keep the unrounded value. "
+    "Stock-Out Risk is a screening rule, not a confirmed stock-out."
+)
 
 st.divider()
 
@@ -204,9 +216,9 @@ st.divider()
 tab1, tab2, tab3, tab4, tab5 = st.tabs(
     [
         "1. Stock Availability",
-        "2. Capital Efficiency",
-        "3. Demand Stability",
-        "4. Supplier & SKU Reliability",
+        "2. Stock Value and Costs",
+        "3. Sales over Time",
+        "4. Suppliers and Products",
         "SQL Queries",
     ]
 )
@@ -217,6 +229,10 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs(
 with tab1:
     st.subheader("1. Stock Availability Across East Africa")
     st.write("Question: Are enough products on the shelf across Kenya, Uganda, Tanzania, and Rwanda when customers want them?")
+    st.caption(
+        "Stock-Out Risk % is the share of store-product-day rows where Inventory Level is no more than 110% of Units Sold. "
+        "It is an early-warning rule, not a confirmed stock-out or a probability of a future stock-out."
+    )
 
     col_left, col_right = st.columns([1.1, 1])
 
@@ -232,7 +248,7 @@ with tab1:
                 )
             )
             map_df["Risk_Pct"] = (map_df["Risk_Pct"] * 100).round(2)
-            map_df["Days_of_Supply"] = (map_df["Avg_Stock"] / map_df["Avg_Sales"]).round(2)
+            map_df["Days_of_Supply"] = (map_df["Avg_Stock"] / map_df["Avg_Sales"]).round().astype(int)
 
             fig_map = px.choropleth(
                 map_df,
@@ -284,7 +300,7 @@ with tab1:
             )
             sku_store["Days_of_Supply"] = (
                 sku_store["Avg_Stock"] / sku_store["Avg_Daily_Sales"]
-            ).round(2)
+            )
             sku_store["Risk_Pct"] = (sku_store["Risk_Pct"] * 100).round(2)
 
             def get_reorder_status(row):
@@ -295,6 +311,7 @@ with tab1:
                 return "Healthy"
 
             sku_store["Action"] = sku_store.apply(get_reorder_status, axis=1)
+            sku_store["Days_of_Supply"] = sku_store["Days_of_Supply"].round().astype(int)
             sku_store = sku_store.rename(columns={"Region": "Country"}).sort_values(
                 "Risk_Pct", ascending=False
             ).head(16)
@@ -318,8 +335,13 @@ with tab1:
 # TAB 2: INVENTORY CAPITAL EFFICIENCY
 # -------------------------------------------------------------------------
 with tab2:
-    st.subheader("2. Inventory Capital Efficiency Across Regional Hubs")
-    st.write("Question: Where is working capital productive versus tied up in holding stock and corridor transport costs?")
+    st.subheader("2. Stock Value, Hub Capacity and Transport Costs")
+    st.write("Question: What do the stock estimate, hub capacity and transport figures show?")
+    st.caption(
+        "Estimated Holding Stock is a rough estimate of inventory value: Inventory Level × "
+        "[COGS / (Units Sold + Inventory Level)]. It is not a storage cost and excludes rent, insurance, financing and stock age. "
+        "Dollar amounts use the project USD assumption."
+    )
 
     c1, c2 = st.columns([1.15, 1])
 
@@ -352,8 +374,8 @@ with tab2:
                 y="USD_Amount",
                 color="Cost_Component",
                 barmode="stack",
-                title="Stacked Capital Breakdown by Supply Chain Category (USD)",
-                labels={"USD_Amount": "Amount (USD)", "Cost_Component": "Component"},
+                title="Recorded COGS, Estimated Holding Stock and Transport Cost by Category",
+                labels={"USD_Amount": "Amount (USD assumption)", "Cost_Component": "Measure"}, 
             )
             st.plotly_chart(fig_stack, width="stretch")
         else:
@@ -364,7 +386,7 @@ with tab2:
             wh_summary = (
                 f_orders.groupby("Warehouse", as_index=False)
                 .agg(
-                    Avg_Inventory=("Inventory Level", "mean"),
+                    Avg_Inventory=("Average Inventory", "mean"),
                     Avg_Capacity=("Warehouse Capacity", "mean"),
                     Total_COGS=("Cost of Goods Sold (COGS)", "sum"),
                     Orders=("Date", "count"),
@@ -380,8 +402,8 @@ with tab2:
                 y="Warehouse",
                 orientation="h",
                 text="Utilisation_Pct",
-                title="Regional Hub Capacity Utilisation (%)",
-                labels={"Utilisation_Pct": "Capacity Used (%)", "Warehouse": "Hub"},
+                title="Warehouse Capacity Use by Hub",
+                labels={"Utilisation_Pct": "Average Inventory / Capacity (%)", "Warehouse": "Hub"}, 
             )
             st.plotly_chart(fig_wh, width="stretch")
 
@@ -398,8 +420,12 @@ with tab2:
 # TAB 3: DEMAND AND REPLENISHMENT STABILITY
 # -------------------------------------------------------------------------
 with tab3:
-    st.subheader("3. Demand and Price Stability Over Time")
-    st.write("Question: How do sales, stock levels, and net selling prices shift across months, East African retail quarters, and promotions?")
+    st.subheader("3. Monthly Sales and Calendar Quarter Patterns")
+    st.write("Question: How do sales change over time, and are there months or quarters worth checking?")
+    st.caption(
+        "The trend shows average units per store-product row. Calendar quarters are calculated from Date, "
+        "not from the mapped Seasonality field."
+    )
 
     sku_options = ["All Products"] + sorted(store_df["Product ID"].unique().tolist())
     chosen_sku = st.selectbox("Filter Trend by Product ID (SKU)", sku_options)
@@ -412,7 +438,7 @@ with tab3:
         monthly = (
             trend_source.groupby("YearMonth", as_index=False)
             .agg(
-                Units_Sold=("Units Sold", "sum"),
+                Avg_Units_Sold=("Units Sold", "mean"),
                 Avg_Inventory=("Inventory Level", "mean"),
                 Avg_Net_Price=("Net_Price", "mean"),
             )
@@ -424,33 +450,31 @@ with tab3:
         fig_line = px.line(
             monthly,
             x="YearMonth",
-            y="Units_Sold",
+            y="Avg_Units_Sold",
             markers=True,
-            title="Monthly Units Sold Trend (Jan 2022 to Dec 2023)",
-            labels={"YearMonth": "Month", "Units_Sold": "Total Units Sold"},
+            title="Average Units Sold per Store-Product Row by Month (Jan 2022 to Dec 2023)",
+            labels={"YearMonth": "Month", "Avg_Units_Sold": "Average Units per Row"}, 
         )
         st.plotly_chart(fig_line, width="stretch")
 
         sc1, sc2 = st.columns(2)
         with sc1:
             season_df = (
-                trend_source.groupby("Seasonality", as_index=False)
+                trend_source.groupby("Calendar_Quarter_Label", as_index=False)
                 .agg(
-                    Total_Units=("Units Sold", "sum"),
-                    Avg_Daily_Units=("Units Sold", "mean"),
-                    Avg_Net_Price=("Net_Price", "mean"),
+                    Calendar_Quarter=("Calendar_Quarter", "first"),
+                    Avg_Units_Sold=("Units Sold", "mean"),
                 )
-                .sort_values("Total_Units", ascending=False)
+                .sort_values("Calendar_Quarter")
             )
-            season_df["Avg_Daily_Units"] = season_df["Avg_Daily_Units"].round(1)
-            season_df["Avg_Net_Price"] = season_df["Avg_Net_Price"].round(2)
+            season_df["Avg_Units_Sold"] = season_df["Avg_Units_Sold"].round(1)
             fig_season = px.bar(
                 season_df,
-                x="Seasonality",
-                y="Total_Units",
-                text="Total_Units",
-                title="Total Units Sold by East African Retail Quarter",
-                labels={"Seasonality": "Retail Quarter"},
+                x="Calendar_Quarter_Label",
+                y="Avg_Units_Sold",
+                text="Avg_Units_Sold",
+                title="Average Units Sold by Calendar Quarter (from Date)",
+                labels={"Calendar_Quarter_Label": "Calendar Quarter", "Avg_Units_Sold": "Average Units per Row"},
             )
             st.plotly_chart(fig_season, width="stretch")
 
@@ -479,8 +503,8 @@ with tab3:
                 hide_index=True,
             )
             st.caption(
-                "Insight: Average discounts stay around 10% on both normal and promo days, "
-                "which explains why promotions did not lift average daily unit sales."
+                "Promotion and non-promotion rows have nearly equal average unit sales in this sample. "
+                "This comparison is descriptive and does not show whether promotions caused the difference."
             )
 
 # -------------------------------------------------------------------------
@@ -488,7 +512,20 @@ with tab3:
 # -------------------------------------------------------------------------
 with tab4:
     st.subheader("4. Supplier and Product Reliability")
-    st.write("Question: Which products and suppliers help or bottleneck East African operations the most?")
+    st.write("Question: Which products or suppliers may need attention in East African operations?")
+    with st.expander("Definitions: cancellations, backorders and lead time", expanded=True):
+        st.write(
+            "Cancelled order: an order whose Order Status is marked Canceled. "
+            "Cancellation rate is the share of selected orders marked Canceled."
+        )
+        st.write(
+            "Backorder: an order with the Backorder flag set to True. "
+            "Backorder rate is the share of selected orders with that flag."
+        )
+        st.write(
+            "Average lead time: the mean of the selected orders' recorded Lead Time (Days) values. "
+            "The source file does not document the exact start and end points for that measure."
+        )
 
     ctl1, ctl2, ctl3 = st.columns(3)
     rank_direction = ctl1.radio("Ranking View", ["Top N", "Bottom N"], horizontal=True)
@@ -511,7 +548,7 @@ with tab4:
                     Risk_Pct=("Near_Stockout", "mean"),
                 )
             )
-            sku_perf["Days_of_Supply"] = (sku_perf["Avg_Stock"] / sku_perf["Avg_Sales"]).round(2)
+            sku_perf["Days_of_Supply"] = sku_perf["Avg_Stock"] / sku_perf["Avg_Sales"]
             sku_perf["Risk_Pct"] = (sku_perf["Risk_Pct"] * 100).round(2)
             sku_perf["Net_Revenue"] = sku_perf["Net_Revenue"].round(0)
 
@@ -533,10 +570,13 @@ with tab4:
                 text=target_col,
                 title=f"{rank_direction} ({rank_n}) Products by {rank_metric_label}",
             )
+            if rank_metric_label == "Days of Supply":
+                fig_rank.update_xaxes(tickformat=".0f", title_text="Days of Supply (whole days)")
+                fig_rank.update_traces(texttemplate="%{x:.0f}")
             st.plotly_chart(fig_rank, width="stretch")
 
     with r_right:
-        st.markdown("**Supplier Reliability Scorecard**")
+        st.markdown("**Supplier Performance Summary**")
         if len(f_orders) > 0:
             sup_df = (
                 f_orders.groupby("Supplier", as_index=False)
